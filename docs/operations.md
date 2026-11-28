@@ -34,6 +34,7 @@ Shion runs on AICGEN00 and is reachable over the tailnet at `http://aicgen00:330
 2. It calls `deploy.yml` once per app, with that app and its version. `deploy.yml` joins the tailnet as `tag:ci` and runs `ssh deploy@aicgen00 "shion X.Y.Z"` over Tailscale SSH.
 3. On the server, `deploy-app` pulls `4lch4/shion-bot:X.Y.Z`, restarts the Gateway and waits up to 90 seconds for [`/health`](./api.md#get-health). If it never turns healthy, it rolls back to the previous version.
 4. The workflow sends the result to Shion as a Notification through the `send-notification` action in `.github/actions/`, with Source `4lch4/Shion` and Topic `deploy`, so it lands in `#deploy`. A failed one is reported too, as long as the rollback left the Gateway running to receive it.
+5. It also sends a `deploy` event to PostHog with the service, the version, the commit its tag points at, whether a release or a manual run triggered it, and whether it was `deployed`, `rolled_back` or `failed`, so an agent reading the Logs can tell which release introduced an error. It needs the `POSTHOG_API_KEY` secret: without it the step only prints a notice, and it never fails the deploy.
 
 The `deploy` user's login shell only accepts `<app> <version>`, so the runner can deploy and nothing else. `deploy-app` and `deploy-shell` live in the private `4lch4/Infrastructure` repo under `server/`; the setup is in the [Deploy-Methods guide][deploy-guide].
 
