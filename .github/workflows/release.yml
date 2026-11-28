@@ -125,6 +125,8 @@ jobs:
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+          # The logger tags every Log and error with it as vcs.revision.
+          build-args: VCS_REVISION=${{ github.sha }}
 
   deploy:
     name: Deploy ${{ matrix.app }}

@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { createTestLogger } from '@4lch4/logger'
 import type { Notification } from '../src/notification'
 import { createOutageReporter } from '../src/outage'
 
@@ -20,16 +21,16 @@ function fakeShion() {
 
 function setup(options: { failuresBeforeWarning?: number; topic?: string } = {}) {
   const shion = fakeShion()
-  const lines: string[] = []
+  const logger = createTestLogger()
   const reporter = createOutageReporter({
     send: shion.send,
     source: 'some/watcher',
     subject: "OpenCode's models",
-    log: line => lines.push(line),
+    logger,
     ...options,
   })
 
-  return { shion, lines, reporter }
+  return { shion, logger, reporter }
 }
 
 describe('createOutageReporter', () => {
@@ -73,13 +74,40 @@ describe('createOutageReporter', () => {
   })
 
   test('says nothing when a single poll fails and the next one works', async () => {
-    const { shion, lines, reporter } = setup()
+    const { shion, logger, reporter } = setup()
+    const error = new Error('The operation timed out')
 
-    await reporter.failed(new Error('The operation timed out'))
+    await reporter.failed(error)
     await reporter.recovered()
 
     expect(shion.sent).toEqual([])
-    expect(lines).toEqual(["Could not check OpenCode's models: The operation timed out"])
+    expect(logger.records).toEqual([
+      {
+        time: expect.any(Date),
+        level: 'warn',
+        message: 'Check failed.',
+        attributes: {
+          'notification.source': 'some/watcher',
+          'watcher.subject': "OpenCode's models",
+          'watcher.consecutive_failures': 1,
+          error: expect.anything(),
+        },
+      },
+    ])
+    expect(logger.records[0]?.attributes.error).toBe(error)
+  })
+
+  test('counts the failures in a row on each record', async () => {
+    const { logger, reporter } = setup()
+
+    await reporter.failed(new Error('offline'))
+    await reporter.failed(new Error('offline'))
+    await reporter.recovered()
+    await reporter.failed(new Error('offline'))
+
+    expect(logger.records.map(record => record.attributes['watcher.consecutive_failures'])).toEqual(
+      [1, 2, 1],
+    )
   })
 
   test('warns on the second failed poll, with the latest error', async () => {
@@ -124,7 +152,7 @@ describe('createOutageReporter', () => {
   })
 
   test('keeps trying to report an outage until Shion accepts it', async () => {
-    const { shion, lines, reporter } = setup()
+    const { shion, logger, reporter } = setup()
     shion.setFailing(true)
 
     await reporter.failed(new Error('offline'))
@@ -132,9 +160,15 @@ describe('createOutageReporter', () => {
 
     await reporter.failed(new Error('offline'))
     expect(shion.sent).toHaveLength(0)
-    expect(lines.at(-1)).toBe(
-      "Could not tell Shion that checking OpenCode's models failed: Shion returned 502: Cannot send messages to this user",
-    )
+    expect(logger.records.at(-1)).toMatchObject({
+      level: 'error',
+      message: 'Outage Notification not sent.',
+      attributes: {
+        'notification.source': 'some/watcher',
+        'watcher.subject': "OpenCode's models",
+        error: new Error('Shion returned 502: Cannot send messages to this user'),
+      },
+    })
 
     shion.setFailing(false)
     await reporter.failed(new Error('offline'))
@@ -159,7 +193,7 @@ describe('createOutageReporter', () => {
   })
 
   test('a failed recovery is tried again on the next poll', async () => {
-    const { shion, reporter } = setup()
+    const { shion, logger, reporter } = setup()
 
     await reporter.failed(new Error('offline'))
     await reporter.failed(new Error('offline'))
@@ -167,6 +201,10 @@ describe('createOutageReporter', () => {
     await reporter.recovered()
 
     expect(shion.sent.map(notification => notification.level)).toEqual(['warning'])
+    expect(logger.records.at(-1)).toMatchObject({
+      level: 'error',
+      message: 'Recovery Notification not sent.',
+    })
 
     shion.setFailing(false)
     await reporter.recovered()

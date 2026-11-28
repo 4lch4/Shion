@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { createTestLogger } from '@4lch4/logger'
 import { ChannelType, PermissionFlagsBits } from 'discord.js'
 import type { CategoryChannel } from '../src/category'
 import { createDeliverer, type Deliver, DeliveryFailed } from '../src/delivery'
@@ -9,6 +10,7 @@ import {
   fakeCategoryView,
   fakeChannel,
   fakeDirectory,
+  loggedText,
   recipientId,
 } from './support'
 
@@ -23,16 +25,21 @@ interface HarnessOptions {
 }
 
 function harness(channels: readonly CategoryChannel[], options: HarnessOptions = {}) {
-  const logs: string[] = []
+  const logger = createTestLogger()
   const dm = fakeDirectory(options.dm)
   const deliver: Deliver = createDeliverer({
     category: fakeCategoryView(channels),
     directory: dm.directory,
     recipientId,
-    log: line => logs.push(line),
+    logger,
   })
+  // The reason of every "Delivery rerouted." record, in order.
+  const logs = () =>
+    logger.records
+      .filter(record => record.message === 'Delivery rerouted.')
+      .map(record => record.attributes['delivery.reason'])
 
-  return { deliver, logs, dm }
+  return { deliver, logs, logger, dm }
 }
 
 async function failureOf(promise: Promise<unknown>): Promise<DeliveryFailed> {
@@ -90,7 +97,7 @@ describe('Delivery routing', () => {
     expect(delivered).toEqual({ deliveredTo: '#inbox' })
     expect(inbox.sent).toHaveLength(1)
     expect(field(inbox.sent[0], 'Topic')).toBeUndefined()
-    expect(logs).toEqual([])
+    expect(logs()).toEqual([])
   })
 
   test('sends an unrouted Topic to #inbox without calling it rerouted', async () => {
@@ -102,7 +109,7 @@ describe('Delivery routing', () => {
     expect(delivered).toEqual({ deliveredTo: '#inbox' })
     expect(field(inbox.sent[0], 'Topic')?.value).toBe('dpeloy (no channel matched)')
     expect(field(inbox.sent[0], 'Rerouted from')).toBeUndefined()
-    expect(logs).toEqual([])
+    expect(logs()).toEqual([])
   })
 
   test('ignores a channel of the wrong type', async () => {
@@ -143,7 +150,43 @@ describe('Delivery fallback', () => {
     })
     expect(deploy.sent).toHaveLength(0)
     expect(inbox.sent).toHaveLength(1)
-    expect(logs).toEqual(['#deploy: Missing Permissions (Send Messages, Embed Links)'])
+    expect(logs()).toEqual(['#deploy: Missing Permissions (Send Messages, Embed Links)'])
+  })
+
+  test('logs a reroute as a warning, with where it was meant to go and the error', async () => {
+    const sendError = discordApiError(50013, 'Missing Permissions')
+    const deploy = fakeChannel({ id: '100000000000000001', name: 'deploy', sendError })
+    const inbox = fakeChannel({ id: '100000000000000002', name: 'inbox' })
+    const { deliver, logger } = harness([deploy, inbox])
+
+    await deliver({ ...notification, topic: 'deploy' })
+
+    expect(logger.records).toEqual([
+      {
+        time: expect.any(Date),
+        level: 'warn',
+        message: 'Delivery rerouted.',
+        attributes: {
+          'delivery.intended': '#deploy',
+          'delivery.reason': '#deploy: Missing Permissions (50013)',
+          error: expect.anything(),
+        },
+      },
+    ])
+    expect(logger.records[0]?.attributes.error).toBe(sendError)
+  })
+
+  test('logs nothing about the Notification itself', async () => {
+    const text = 'distinctive-text-7f3c9a'
+    const deploy = fakeChannel({ id: '100000000000000001', name: 'deploy', permissions: 0n })
+    const { deliver, logger } = harness([deploy], {
+      dm: { sendError: discordApiError(50007, 'Cannot send messages to this user') },
+    })
+
+    await failureOf(deliver({ ...notification, topic: 'deploy', text }))
+
+    expect(logger.records.length).toBeGreaterThan(0)
+    expect(loggedText(logger.records)).not.toContain(text)
   })
 
   test('treats null channel permissions as unusable', async () => {
@@ -202,7 +245,7 @@ describe('Delivery fallback', () => {
       expect(failure.message).toBe(`#deploy: ${message} (${code})`)
       expect(failure.reasons).toEqual([`#deploy: ${message} (${code})`])
       expect(inbox.sent).toHaveLength(0)
-      expect(logs).toEqual([`#deploy: ${message} (${code})`])
+      expect(logs()).toEqual([`#deploy: ${message} (${code})`])
     })
   }
 
@@ -319,7 +362,7 @@ describe('Delivery fallback', () => {
       'DM: Cannot send messages to this user (50007)',
     ])
     expect(dm.fetched).toEqual([recipientId])
-    expect(logs).toHaveLength(3)
+    expect(logs()).toHaveLength(3)
   })
 
   test('ends the chain when the DM fails', async () => {
@@ -344,7 +387,7 @@ describe('Delivery fallback', () => {
     expect(failure.message).toBe('#inbox: no such text channel in the Category; DM: Unknown User')
   })
 
-  test('logs one warning line per skipped or failed place', async () => {
+  test('logs one warning per skipped or failed place', async () => {
     const deploy = fakeChannel({ id: '100000000000000001', name: 'deploy', permissions: 0n })
     const inbox = fakeChannel({
       id: '100000000000000002',
@@ -355,7 +398,7 @@ describe('Delivery fallback', () => {
 
     await failureOf(deliver({ ...notification, topic: 'deploy' }))
 
-    expect(logs).toEqual([
+    expect(logs()).toEqual([
       '#deploy: Missing Permissions (View Channel, Send Messages, Embed Links)',
       '#inbox: x',
     ])

@@ -1,9 +1,10 @@
-import { describe, expect, spyOn, test } from 'bun:test'
+import { describe, expect, test } from 'bun:test'
+import { createTestLogger, type TestLogger } from '@4lch4/logger'
 import { buildApi } from '../src/api'
 import type { GatewayStatus } from '../src/bot'
 import { type Deliver, type Delivered, DeliveryFailed } from '../src/delivery'
 import { levels, type Notification, reservedTopics } from '../src/notification'
-import { fakeCategoryView } from './support'
+import { fakeCategoryView, loggedText } from './support'
 
 const apiToken = 'test-token'
 
@@ -13,8 +14,12 @@ const gateway: GatewayStatus = {
   uptimeMs: () => 1234,
 }
 
-function buildHarness(deliver: Deliver) {
-  return buildApi({ deliver, gateway, category: fakeCategoryView([]), apiToken })
+function buildHarness(deliver: Deliver, logger: TestLogger = createTestLogger()) {
+  return buildApi({ deliver, gateway, category: fakeCategoryView([]), apiToken, logger })
+}
+
+function messagesOf(logger: TestLogger): string[] {
+  return logger.records.map(record => record.message)
 }
 
 function post(body: unknown, token: string | null = apiToken, path = '/v1/notifications'): Request {
@@ -306,16 +311,12 @@ describe('POST /v1/notifications', () => {
   })
 
   test('does not log the deprecation warning', async () => {
-    const warn = spyOn(console, 'warn').mockImplementation(() => {})
-    const api = buildHarness(recorder().deliver)
+    const logger = createTestLogger()
+    const api = buildHarness(recorder().deliver, logger)
 
-    try {
-      await api.handle(post({ source: 'grafana', text: 'b' }))
+    await api.handle(post({ source: 'grafana', text: 'b' }))
 
-      expect(warn).not.toHaveBeenCalled()
-    } finally {
-      warn.mockRestore()
-    }
+    expect(messagesOf(logger)).not.toContain('Deprecated route used.')
   })
 
   test('the endpoints are not mounted at the root', async () => {
@@ -326,9 +327,6 @@ describe('POST /v1/notifications', () => {
     expect((await api.handle(new Request('http://localhost/status'))).status).toBe(404)
   })
 })
-
-const deprecationWarning =
-  'Deprecated POST /v1/messages used by Source "grafana"; use POST /v1/notifications.'
 
 describe('POST /v1/messages', () => {
   test('still delivers, as a deprecated alias of /v1/notifications', async () => {
@@ -343,38 +341,47 @@ describe('POST /v1/messages', () => {
   })
 
   test('logs one warning naming the Source', async () => {
-    const warn = spyOn(console, 'warn').mockImplementation(() => {})
-    const api = buildHarness(recorder().deliver)
+    const logger = createTestLogger()
+    const api = buildHarness(recorder().deliver, logger)
 
-    try {
-      await api.handle(post({ source: 'grafana', text: 'b' }, apiToken, '/v1/messages'))
+    await api.handle(post({ source: 'grafana', text: 'b' }, apiToken, '/v1/messages'))
 
-      expect(warn).toHaveBeenCalledTimes(1)
-      expect(warn).toHaveBeenCalledWith(deprecationWarning)
-    } finally {
-      warn.mockRestore()
-    }
+    expect(logger.records.filter(record => record.level === 'warn')).toEqual([
+      {
+        time: expect.any(Date),
+        level: 'warn',
+        message: 'Deprecated route used.',
+        attributes: { 'http.route': '/v1/messages', 'notification.source': 'grafana' },
+      },
+    ])
+  })
+
+  test('logs the Delivery with the route it came in on', async () => {
+    const logger = createTestLogger()
+    const api = buildHarness(recorder().deliver, logger)
+
+    await api.handle(post({ source: 'grafana', text: 'b' }, apiToken, '/v1/messages'))
+
+    expect(
+      logger.records.find(record => record.message === 'Notification delivered.')?.attributes,
+    ).toMatchObject({ 'http.route': '/v1/messages' })
   })
 
   test('rejects a reserved Topic before the deprecation warning and the count', async () => {
-    const warn = spyOn(console, 'warn').mockImplementation(() => {})
+    const logger = createTestLogger()
     const { delivered, deliver } = recorder()
-    const api = buildHarness(deliver)
+    const api = buildHarness(deliver, logger)
 
-    try {
-      const response = await api.handle(
-        post({ source: 'grafana', text: 'b', topic: 'alerts' }, apiToken, '/v1/messages'),
-      )
+    const response = await api.handle(
+      post({ source: 'grafana', text: 'b', topic: 'alerts' }, apiToken, '/v1/messages'),
+    )
 
-      expect(response.status).toBe(422)
-      expect(warn).not.toHaveBeenCalled()
-      expect(delivered).toEqual([])
-      expect(await statusOf(api)).toMatchObject({
-        notifications: { accepted: 0, delivered: 0, failed: 0, rerouted: 0 },
-      })
-    } finally {
-      warn.mockRestore()
-    }
+    expect(response.status).toBe(422)
+    expect(messagesOf(logger)).toEqual(['Request rejected.'])
+    expect(delivered).toEqual([])
+    expect(await statusOf(api)).toMatchObject({
+      notifications: { accepted: 0, delivered: 0, failed: 0, rerouted: 0 },
+    })
   })
 
   test('requires the API token', async () => {
@@ -385,5 +392,168 @@ describe('POST /v1/messages', () => {
 
     expect(response.status).toBe(401)
     expect(delivered).toEqual([])
+  })
+})
+
+describe('Logs', () => {
+  // Distinctive, so a search of every record can't match anything else by chance.
+  const text = 'log-must-not-contain-9d41b7e2'
+
+  test('a Delivery writes one record with where it went, and never the text', async () => {
+    const logger = createTestLogger()
+    const api = buildHarness(recorder({ deliveredTo: '#deploy' }).deliver, logger)
+
+    const response = await api.handle(
+      post({ source: 'grafana', level: 'warning', topic: 'deploy', text }),
+    )
+    const { id } = (await response.json()) as { id: string }
+
+    expect(logger.records).toEqual([
+      {
+        time: expect.any(Date),
+        level: 'info',
+        message: 'Notification delivered.',
+        attributes: {
+          'http.route': '/v1/notifications',
+          'notification.id': id,
+          'notification.source': 'grafana',
+          'notification.level': 'warning',
+          'notification.topic': 'deploy',
+          'delivery.delivered_to': '#deploy',
+        },
+      },
+    ])
+    expect(loggedText(logger.records)).not.toContain(text)
+  })
+
+  test('a rerouted Delivery records where it was meant to go and why', async () => {
+    const logger = createTestLogger()
+    const api = buildHarness(
+      recorder({
+        deliveredTo: '#inbox',
+        rerouted: { from: '#deploy', reasons: ['#deploy: Missing Permissions (50013)'] },
+      }).deliver,
+      logger,
+    )
+
+    await api.handle(post({ source: 'grafana', topic: 'deploy', text }))
+
+    expect(logger.records).toHaveLength(1)
+    expect(logger.records[0]?.attributes).toMatchObject({
+      'notification.level': 'info',
+      'delivery.delivered_to': '#inbox',
+      'delivery.rerouted_from': '#deploy',
+      'delivery.rerouted_reasons': ['#deploy: Missing Permissions (50013)'],
+    })
+    expect(loggedText(logger.records)).not.toContain(text)
+  })
+
+  test('a Notification with no Topic records none', async () => {
+    const logger = createTestLogger()
+    const api = buildHarness(recorder().deliver, logger)
+
+    await api.handle(post({ source: 'grafana', text }))
+
+    expect(logger.records[0]?.attributes).not.toHaveProperty('notification.topic')
+  })
+
+  test('a failed Delivery is an error with the error and the Notification, but not its text', async () => {
+    const logger = createTestLogger()
+    const failure = new DeliveryFailed(['DM: Cannot send messages to this user (50007)'])
+    const api = buildHarness(async () => {
+      throw failure
+    }, logger)
+
+    await api.handle(post({ source: 'grafana', level: 'critical', text }))
+
+    expect(logger.records).toEqual([
+      {
+        time: expect.any(Date),
+        level: 'error',
+        message: 'Delivery failed.',
+        attributes: {
+          'http.route': '/v1/notifications',
+          'notification.id': expect.any(String),
+          'notification.source': 'grafana',
+          'notification.level': 'critical',
+          error: expect.anything(),
+        },
+      },
+    ])
+    expect(logger.records[0]?.attributes.error).toBe(failure)
+    expect(loggedText(logger.records)).not.toContain(text)
+  })
+
+  test('a request without a valid token writes "Request unauthorized."', async () => {
+    const logger = createTestLogger()
+    const api = buildHarness(recorder().deliver, logger)
+
+    await api.handle(post({ source: 'grafana', text }, 'wrong-token'))
+
+    expect(logger.records).toEqual([
+      {
+        time: expect.any(Date),
+        level: 'warn',
+        message: 'Request unauthorized.',
+        attributes: { 'http.route': '/v1/notifications' },
+      },
+    ])
+    expect(loggedText(logger.records)).not.toContain('wrong-token')
+    expect(loggedText(logger.records)).not.toContain(text)
+  })
+
+  test('an unauthorized status request records its route', async () => {
+    const logger = createTestLogger()
+    const api = buildHarness(recorder().deliver, logger)
+
+    await api.handle(new Request('http://localhost/v1/status'))
+
+    expect(logger.records[0]?.attributes).toEqual({ 'http.route': '/v1/status' })
+  })
+
+  test('a schema failure writes "Request rejected." with the failing fields, not the body', async () => {
+    const logger = createTestLogger()
+    const api = buildHarness(recorder().deliver, logger)
+
+    const response = await api.handle(post({ source: 'grafana', level: 'nuclear', text }))
+
+    expect(response.status).toBe(422)
+    expect(logger.records).toEqual([
+      {
+        time: expect.any(Date),
+        level: 'warn',
+        message: 'Request rejected.',
+        attributes: {
+          'http.route': '/v1/notifications',
+          'http.response.status_code': 422,
+          'error.type': 'validation',
+          'request.invalid_fields': ['/level'],
+        },
+      },
+    ])
+    expect(loggedText(logger.records)).not.toContain(text)
+    expect(loggedText(logger.records)).not.toContain('nuclear')
+  })
+
+  test('a reserved Topic writes "Request rejected." without the body', async () => {
+    const logger = createTestLogger()
+    const api = buildHarness(recorder().deliver, logger)
+
+    await api.handle(post({ source: 'grafana', topic: 'inbox', text }))
+
+    expect(logger.records).toEqual([
+      {
+        time: expect.any(Date),
+        level: 'warn',
+        message: 'Request rejected.',
+        attributes: {
+          'http.route': '/v1/notifications',
+          'http.response.status_code': 422,
+          'error.type': 'reserved_topic',
+          'request.invalid_fields': ['/topic'],
+        },
+      },
+    ])
+    expect(loggedText(logger.records)).not.toContain(text)
   })
 })

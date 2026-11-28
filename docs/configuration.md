@@ -25,6 +25,8 @@ Renaming a channel changes the route with no warning. Shion reads the Discord ca
 | `API_PORT`                                                          | no       | `3000`    |
 | `API_HOST`                                                          | no       | `0.0.0.0` |
 
+The logging variables, `POSTHOG_API_KEY`, `POSTHOG_HOST`, `OTEL_RESOURCE_ATTRIBUTES` and `LOG_LEVEL`, are optional and shared with the Watchers; [`logging.md`](./logging.md#configuration) covers them. Without `POSTHOG_API_KEY`, Logs go to stdout only.
+
 `DISCORD_CATEGORY_ID` is required from 0.5.0 on, and a rollback keeps it in `.env` harmlessly, because older Gateways ignore it. The Category's guild is the one Shion works in; `DISCORD_GUILD_ID` only decides where `/ping` is registered, and is never compared with the Category's guild.
 
 The values come from the Discord Developer Portal. `DISCORD_GUILD_ID` is optional; setting it registers `/ping` in my test guild immediately instead of globally.

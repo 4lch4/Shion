@@ -1,9 +1,5 @@
-import {
-  createOutageReporter,
-  describeError,
-  type SendNotification,
-  type StateStore,
-} from '@shion/watcher-kit'
+import { logger as defaultLogger, type Logger } from '@4lch4/logger'
+import { createOutageReporter, type SendNotification, type StateStore } from '@shion/watcher-kit'
 import type { Catalog, CatalogRead } from './catalog'
 import { diffSnapshots, formatBaseline, formatChanges } from './changes'
 import { stateVersion, type WatcherState } from './state'
@@ -15,7 +11,8 @@ export interface WatcherDeps {
   readonly source: string
   /** The Topic every Notification this Watcher sends carries, outage notices included. */
   readonly topic: string
-  readonly log?: (line: string) => void
+  /** Defaults to a logger built from the environment. */
+  readonly logger?: Logger
 }
 
 export interface PollResult {
@@ -28,8 +25,14 @@ export interface Watcher {
 }
 
 export function createWatcher(deps: WatcherDeps): Watcher {
-  const { catalog, send, store, source, topic, log = console.log } = deps
-  const outage = createOutageReporter({ send, source, topic, subject: "OpenCode's models", log })
+  const { catalog, send, store, source, topic, logger = defaultLogger } = deps
+  const outage = createOutageReporter({
+    send,
+    source,
+    topic,
+    subject: "OpenCode's models",
+    logger,
+  })
   let state: WatcherState | undefined
 
   async function save(last: CatalogRead): Promise<void> {
@@ -64,17 +67,17 @@ export function createWatcher(deps: WatcherDeps): Watcher {
         try {
           await send({ source, level: 'info', topic, text: formatBaseline(current.snapshot) })
         } catch (error) {
-          log(
-            `Could not deliver the first Notification; retrying next poll: ${describeError(error)}`,
-          )
+          // Nothing is saved, so the next poll sends the baseline again.
+          logger.error('Baseline not delivered.', { 'notification.source': source, error })
 
           return { delivered: 0 }
         }
 
         await save(current)
-        log(
-          `Watching ${current.snapshot.zen.live.length} Zen and ${current.snapshot.go.live.length} Go models.`,
-        )
+        logger.info('Baseline saved.', {
+          'models.zen.count': current.snapshot.zen.live.length,
+          'models.go.count': current.snapshot.go.live.length,
+        })
 
         return { delivered: 0 }
       }
@@ -86,9 +89,11 @@ export function createWatcher(deps: WatcherDeps): Watcher {
           await send({ source, level: 'info', topic, text: formatChanges(changes) })
         } catch (error) {
           // Keep the old snapshot, so the next poll finds these changes again.
-          log(
-            `Could not deliver ${changes.length} change(s); retrying next poll: ${describeError(error)}`,
-          )
+          logger.error('Changes not delivered.', {
+            'notification.source': source,
+            'changes.count': changes.length,
+            error,
+          })
 
           return { delivered: 0 }
         }

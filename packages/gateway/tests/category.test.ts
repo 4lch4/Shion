@@ -139,6 +139,27 @@ describe('CategoryView.health', () => {
   })
 })
 
+describe('CategoryView.topicChannels', () => {
+  test('names each Topic channel once, in sidebar order, without alerts or inbox', () => {
+    const channels = [
+      fakeChannel({ id: '100000000000000001', name: 'alerts', rawPosition: 0 }),
+      fakeChannel({ id: '100000000000000002', name: 'models', rawPosition: 3 }),
+      fakeChannel({ id: '100000000000000003', name: 'ci', rawPosition: 1 }),
+      fakeChannel({ id: '100000000000000004', name: 'ci', rawPosition: 2 }),
+      fakeChannel({ id: '100000000000000005', name: 'inbox', rawPosition: 4 }),
+      fakeChannel({ id: '100000000000000006', name: 'deploy', type: ChannelType.GuildVoice }),
+    ]
+
+    expect(fakeCategoryView(channels).topicChannels()).toEqual(['ci', 'models'])
+  })
+
+  test('is empty when the Category is gone from the cache', () => {
+    const deploy = fakeChannel({ id: '100000000000000001', name: 'deploy' })
+
+    expect(fakeCategoryView([deploy], { found: false }).topicChannels()).toEqual([])
+  })
+})
+
 describe('CategoryView.warnings', () => {
   test('warns once about each missing channel', () => {
     const lines = fakeCategoryView([]).warnings()

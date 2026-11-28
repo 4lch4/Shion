@@ -1,7 +1,36 @@
 import { describe, expect, test } from 'bun:test'
+import { createTestLogger } from '@4lch4/logger'
 import { runWatcher } from '../src/run'
 
 describe('runWatcher', () => {
+  test('logs the signal it stops on', async () => {
+    const logger = createTestLogger()
+    let polls = 0
+
+    const loop = runWatcher({
+      intervalMs: 60_000,
+      logger,
+      poll: async () => {
+        polls += 1
+      },
+    })
+
+    // The handler runWatcher installed, called directly so the test process isn't signalled.
+    const handler = process.listeners('SIGTERM').at(-1) as () => void
+    handler()
+    await loop
+
+    expect(polls).toBe(1)
+    expect(logger.records).toEqual([
+      {
+        time: expect.any(Date),
+        level: 'info',
+        message: 'Shutting down.',
+        attributes: { 'process.signal': 'SIGTERM' },
+      },
+    ])
+  })
+
   test('polls straight away, then on the interval, until stopped', async () => {
     const controller = new AbortController()
     let polls = 0
@@ -9,7 +38,7 @@ describe('runWatcher', () => {
     await runWatcher({
       intervalMs: 5,
       signal: controller.signal,
-      log: () => {},
+      logger: createTestLogger(),
       poll: async () => {
         polls += 1
         if (polls === 3) {
@@ -23,18 +52,19 @@ describe('runWatcher', () => {
 
   test('logs a failed poll and keeps going', async () => {
     const controller = new AbortController()
-    const lines: string[] = []
+    const logger = createTestLogger()
+    const failure = new Error('catalog unavailable')
     let polls = 0
 
     await runWatcher({
       intervalMs: 5,
       signal: controller.signal,
-      log: line => lines.push(line),
+      logger,
       poll: async () => {
         polls += 1
 
         if (polls === 1) {
-          throw new Error('catalog unavailable')
+          throw failure
         }
 
         if (polls === 2) {
@@ -44,7 +74,15 @@ describe('runWatcher', () => {
     })
 
     expect(polls).toBe(2)
-    expect(lines).toEqual(['Poll failed: catalog unavailable'])
+    expect(logger.records).toEqual([
+      {
+        time: expect.any(Date),
+        level: 'error',
+        message: 'Poll failed.',
+        attributes: { error: expect.anything() },
+      },
+    ])
+    expect(logger.records[0]?.attributes.error).toBe(failure)
   })
 
   test('stops during the wait rather than after the next poll', async () => {
@@ -55,7 +93,7 @@ describe('runWatcher', () => {
     const loop = runWatcher({
       intervalMs: 60_000,
       signal: controller.signal,
-      log: () => {},
+      logger: createTestLogger(),
       poll: async () => {
         polls += 1
       },
@@ -74,7 +112,7 @@ describe('runWatcher', () => {
     await runWatcher({
       intervalMs: 5,
       signal: AbortSignal.abort(),
-      log: () => {},
+      logger: createTestLogger(),
       poll: async () => {
         polls += 1
       },
