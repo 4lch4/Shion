@@ -1,4 +1,5 @@
 import { describe, expect, test } from 'bun:test'
+import { createTestLogger } from '@4lch4/logger'
 import { buildApi } from '../src/api'
 import type { GatewayStatus } from '../src/bot'
 import type { Deliver } from '../src/delivery'
@@ -22,6 +23,7 @@ function buildHarness(gateway: GatewayStatus = ready) {
     gateway,
     category: fakeCategoryView([]),
     apiToken: 'test-token',
+    logger: createTestLogger(),
   })
 }
 

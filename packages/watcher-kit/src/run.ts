@@ -1,4 +1,4 @@
-import { describeError } from './errors'
+import { logger as defaultLogger, type Logger } from '@4lch4/logger'
 
 const stopSignals = ['SIGINT', 'SIGTERM'] as const
 
@@ -9,7 +9,12 @@ export interface RunWatcherOptions {
   readonly intervalMs: number
   /** One poll attempt. A poll that throws is logged, and the loop carries on. */
   readonly poll: () => Promise<void>
-  readonly log?: (line: string) => void
+  /**
+   * Where a failed poll and a received signal are logged. Defaults to one built from the
+   * environment. The caller owns it, so `runWatcher` never shuts it down: call `shutdown()` on it
+   * once `runWatcher` returns.
+   */
+  readonly logger?: Logger
   /** Stops the loop. Defaults to a signal aborted by SIGINT or SIGTERM. */
   readonly signal?: AbortSignal
 }
@@ -37,14 +42,14 @@ function wait(ms: number, signal: AbortSignal): Promise<void> {
  * reporter's job, so a failed poll is logged and the next one goes ahead; only bad config exits.
  */
 export async function runWatcher(options: RunWatcherOptions): Promise<void> {
-  const { intervalMs, poll, log = console.log } = options
+  const { intervalMs, poll, logger = defaultLogger } = options
   const controller = new AbortController()
   const handlers = new Map<StopSignal, () => void>()
 
   if (!options.signal) {
     for (const name of stopSignals) {
       const handler = () => {
-        log(`Received ${name}; shutting down.`)
+        logger.info('Shutting down.', { 'process.signal': name })
         controller.abort()
       }
 
@@ -60,7 +65,9 @@ export async function runWatcher(options: RunWatcherOptions): Promise<void> {
       try {
         await poll()
       } catch (error) {
-        log(`Poll failed: ${describeError(error)}`)
+        // A poll handles the failures it expects, such as through the outage reporter, so one that
+        // escapes needs someone to look at it.
+        logger.error('Poll failed.', { error })
       }
 
       if (signal.aborted) {

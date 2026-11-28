@@ -1,3 +1,4 @@
+import type { LogRecord } from '@4lch4/logger'
 import {
   ChannelType,
   DiscordAPIError,
@@ -121,4 +122,14 @@ export function embedOf(payload: MessageCreateOptions | undefined) {
   const embed = payload?.embeds?.[0]
 
   return embed instanceof EmbedBuilder ? embed.toJSON() : undefined
+}
+
+// Everything a set of records holds as one string, errors' messages, stacks and own properties
+// included, so a test can check that a value never reaches a Log.
+export function loggedText(records: readonly LogRecord[]): string {
+  return JSON.stringify(records, (_key, value: unknown) =>
+    value instanceof Error
+      ? { ...value, name: value.name, message: value.message, stack: value.stack }
+      : value,
+  )
 }

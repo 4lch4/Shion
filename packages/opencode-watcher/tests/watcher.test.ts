@@ -2,6 +2,7 @@ import { describe, expect, test } from 'bun:test'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { createTestLogger } from '@4lch4/logger'
 import { createJsonStateStore, type Notification, type StateStore } from '@shion/watcher-kit'
 import { type Catalog, CatalogError, type CatalogRead, type Snapshot } from '../src/catalog'
 import { stateVersion, type WatcherState } from '../src/state'
@@ -83,16 +84,17 @@ function setup(initial?: WatcherState, first: Snapshot = start) {
   const store = memoryStore(initial)
   const catalog = fakeCatalog(first)
   const shion = fakeShion()
+  const logger = createTestLogger()
   const watcher = createWatcher({
     catalog: catalog.catalog,
     send: shion.send,
     store,
     source: 'opencode/models',
     topic: 'models',
-    log: () => {},
+    logger,
   })
 
-  return { store, catalog, shion, watcher }
+  return { store, catalog, shion, logger, watcher }
 }
 
 describe('createWatcher', () => {
@@ -110,12 +112,30 @@ describe('createWatcher', () => {
     expect(store.current).toEqual(seeded)
   })
 
+  test('logs the baseline it saved with how many models it watches', async () => {
+    const { logger, watcher } = setup()
+
+    await watcher.poll()
+
+    expect(logger.records).toEqual([
+      {
+        time: expect.any(Date),
+        level: 'info',
+        message: 'Baseline saved.',
+        attributes: { 'models.zen.count': 1, 'models.go.count': 1 },
+      },
+    ])
+  })
+
   test('retries the first Notification rather than starting silently', async () => {
-    const { store, shion, watcher } = setup()
+    const { store, shion, logger, watcher } = setup()
     shion.setFailing(true)
 
     await watcher.poll()
     expect(store.saves).toBe(0)
+    expect(logger.records.map(record => [record.level, record.message])).toEqual([
+      ['error', 'Baseline not delivered.'],
+    ])
 
     shion.setFailing(false)
     await watcher.poll()
@@ -170,12 +190,24 @@ describe('createWatcher', () => {
   })
 
   test('keeps the old snapshot when delivery fails, and sends the changes next poll', async () => {
-    const { store, catalog, shion, watcher } = setup(seeded)
+    const { store, catalog, shion, logger, watcher } = setup(seeded)
     catalog.set(snapshot(['big-pickle', 'jev-1.13-free']))
     shion.setFailing(true)
 
     expect(await watcher.poll()).toEqual({ delivered: 0 })
     expect(store.current).toEqual(seeded)
+    expect(logger.records).toEqual([
+      {
+        time: expect.any(Date),
+        level: 'error',
+        message: 'Changes not delivered.',
+        attributes: {
+          'notification.source': 'opencode/models',
+          'changes.count': 1,
+          error: expect.anything(),
+        },
+      },
+    ])
 
     shion.setFailing(false)
     expect(await watcher.poll()).toEqual({ delivered: 1 })
@@ -233,15 +265,24 @@ describe('createWatcher', () => {
     expect(shion.sent[2]?.text).toContain('jev-1.13-free')
   })
 
-  test('says nothing when one poll fails and the next one works', async () => {
-    const { catalog, shion, watcher } = setup(seeded)
-    catalog.fail(new CatalogError('The operation timed out'))
+  test('says nothing when one poll fails and the next one works, but logs the failure', async () => {
+    const { catalog, shion, logger, watcher } = setup(seeded)
+    const error = new CatalogError('The operation timed out')
+    catalog.fail(error)
 
     await watcher.poll()
     catalog.fail(undefined)
     await watcher.poll()
 
     expect(shion.sent).toEqual([])
+    expect(logger.records.map(record => [record.level, record.message])).toEqual([
+      ['warn', 'Check failed.'],
+    ])
+    expect(logger.records[0]?.attributes).toMatchObject({
+      'notification.source': 'opencode/models',
+      'watcher.subject': "OpenCode's models",
+    })
+    expect(logger.records[0]?.attributes.error).toBe(error)
   })
 
   test('keeps trying to report an outage until Shion accepts it', async () => {
