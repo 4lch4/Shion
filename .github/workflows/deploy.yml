@@ -21,6 +21,9 @@ name: Deploy
 #                                         the deploy result as a Notification. A
 #                                         missing one fails the send step, not the
 #                                         deploy.
+#   POSTHOG_API_KEY                       optional; the PostHog project key (phc_…)
+#                                         the deploy event is sent with. Without
+#                                         it the event is skipped with a notice.
 on:
   workflow_call:
     inputs:
@@ -77,6 +80,7 @@ jobs:
         uses: oven-sh/setup-bun@v2
 
       - name: Check the app and version
+        id: check
         env:
           VERSION: ${{ inputs.version }}
         run: |
@@ -130,7 +134,8 @@ jobs:
 
       # Works out what the Notification says before anything is sent, so this
       # step only decides and the action only sends. The delimiter is random so
-      # the deploy log's own text can never end the value early.
+      # the deploy log's own text can never end the value early. The outcome is
+      # also the deploy event's.
       - name: Decide the deploy Notification
         id: notification
         if: always() && steps.host.outputs.ip != ''
@@ -141,14 +146,17 @@ jobs:
         run: |
           touch deploy.log
           if [[ "$OUTCOME" == success ]]; then
+            outcome=deployed
             level=info
             previous="$(sed -n 's/.*(previous: \(.*\))$/\1/p' deploy.log)"
             text="Deployed $APP $VERSION to $DEPLOY_HOST (previous: ${previous:-unknown})."
           elif rolled_back="$(sed -n 's/.*rolling back to [^:]*:\(.*\)$/\1/p' deploy.log)" &&
             [[ -n "$rolled_back" ]]; then
+            outcome=rolled_back
             level=warning
             text="Deploy of $APP $VERSION to $DEPLOY_HOST failed; rolled back to $rolled_back."
           else
+            outcome=failed
             level=critical
             text="Deploy of $APP $VERSION to $DEPLOY_HOST failed ($OUTCOME)."
             text+=$'\n'"$(tail -n 15 deploy.log)"
@@ -157,6 +165,7 @@ jobs:
 
           delimiter="$(openssl rand -hex 8)"
           {
+            echo "outcome=$outcome"
             echo "level=$level"
             echo "text<<$delimiter"
             printf '%s\n' "$text"
@@ -183,3 +192,75 @@ jobs:
           token: ${{ secrets.SHION_API_TOKEN }}
           host: ${{ env.DEPLOY_HOST }}
           port: ${{ env.SHION_PORT }}
+
+      # Records the deploy in PostHog as a `deploy` event, so an agent reading
+      # Shion's Logs there can tell which release introduced an error. It runs
+      # whatever the deploy's outcome, but not when the app or version was
+      # refused, because then nothing was deployed. It never fails the job: no
+      # key is a notice, and a PostHog that can't be reached is a warning.
+      #
+      # distinct_id and service.name are the package's name, which its image
+      # sets as OTEL_SERVICE_NAME. vcs.revision is the commit the release tag
+      # <package>@<version> points at, fetched here because the checkout is
+      # shallow and has no tags. A workflow_call from release.yml keeps the
+      # caller's event, push, so only a run from the Actions tab is manual.
+      - name: Send the deploy event to PostHog
+        if: always() && steps.check.outcome == 'success'
+        continue-on-error: true
+        env:
+          POSTHOG_API_KEY: ${{ secrets.POSTHOG_API_KEY }}
+          VERSION: ${{ inputs.version }}
+          OUTCOME: ${{ steps.notification.outputs.outcome || 'failed' }}
+          TRIGGER: ${{ github.event_name == 'workflow_dispatch' && 'manual' || 'release' }}
+        run: |
+          if [[ -z "${POSTHOG_API_KEY:-}" ]]; then
+            echo "::notice::No POSTHOG_API_KEY secret, so no deploy event was sent to PostHog."
+            exit 0
+          fi
+
+          service="$(bun run scripts/image-packages.ts |
+            jq -r --arg app "$APP" '.[] | select(.app == $app) | .name')" || service=""
+          service="${service:-$APP}"
+          tag="$service@$VERSION"
+
+          revision=""
+          if git fetch --quiet --depth=1 origin "refs/tags/$tag:refs/tags/$tag"; then
+            revision="$(git rev-parse --verify --quiet "refs/tags/$tag^{commit}")" || revision=""
+          fi
+          if [[ -z "$revision" ]]; then
+            echo "::warning::No tag $tag, so the deploy event has no vcs.revision."
+          fi
+
+          # jq reads the key from the environment, so it never appears in a
+          # command line, and leaves vcs.revision out rather than sending "".
+          body="$(jq -n \
+            --arg service "$service" \
+            --arg version "$VERSION" \
+            --arg revision "$revision" \
+            --arg trigger "$TRIGGER" \
+            --arg outcome "$OUTCOME" \
+            '{
+              api_key: $ENV.POSTHOG_API_KEY,
+              event: "deploy",
+              distinct_id: $service,
+              properties: ({
+                "service.name": $service,
+                "service.version": $version,
+                "deployment.environment.name": "production",
+                trigger: $trigger,
+                outcome: $outcome,
+                "$process_person_profile": false
+              } + (if $revision == "" then {} else {"vcs.revision": $revision} end))
+            }')"
+
+          if ! status="$(printf '%s' "$body" |
+            curl -sS --max-time 10 --retry 3 --retry-all-errors \
+              -o /dev/null -w '%{http_code}' \
+              -H 'content-type: application/json' --data-binary @- \
+              https://us.i.posthog.com/i/v0/e/)"; then
+            echo "::warning::PostHog could not be reached, so the deploy event was not sent."
+          elif [[ "$status" != 2* ]]; then
+            echo "::warning::PostHog answered $status, so the deploy event was not sent."
+          else
+            echo "Sent the deploy event: $service $VERSION, $OUTCOME, ${revision:-no revision}."
+          fi
