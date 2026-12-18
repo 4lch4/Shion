@@ -19,7 +19,7 @@
     },
     "packages/gateway": {
       "name": "shion",
-      "version": "0.5.2",
+      "version": "0.6.0",
       "dependencies": {
         "@4lch4/logger": "^3.0.0",
         "@elysia/openapi": "^1.4.17",
@@ -32,7 +32,7 @@
     },
     "packages/opencode-watcher": {
       "name": "opencode-watcher",
-      "version": "0.2.1",
+      "version": "0.3.0",
       "dependencies": {
         "@4lch4/logger": "^3.0.0",
         "@shion/watcher-kit": "workspace:*",
@@ -40,7 +40,7 @@
     },
     "packages/watcher-kit": {
       "name": "@shion/watcher-kit",
-      "version": "0.3.0",
+      "version": "0.4.0",
       "dependencies": {
         "@4lch4/logger": "^3.0.0",
       },

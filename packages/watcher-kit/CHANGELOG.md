@@ -1,5 +1,11 @@
 # @shion/watcher-kit
 
+## 0.4.0
+
+### Minor Changes
+
+- [#96](https://github.com/4lch4/Shion/pull/96) [`1cd9a8f`](https://github.com/4lch4/Shion/commit/1cd9a8fb643f5ffd9ce4f3e7b6f9d41f9c8ccf59) Thanks [@4lch4-Agents](https://github.com/4lch4-Agents)! - `runWatcher` and `createOutageReporter` take a `logger` from `@4lch4/logger` in place of `log`, and default to one built from the environment. A failed check is logged as a warning, and a Notification the kit couldn't hand to Shion as an error.
+
 ## 0.3.0
 
 ### Minor Changes
