@@ -1,11 +1,15 @@
 import { once } from 'node:events'
 import { Events, REST } from 'discord.js'
+import pkg from '../package.json'
 import { buildApi } from './api'
 import { createDiscordClient, toGatewayStatus } from './bot'
 import { createDiscordCategoryView } from './category'
 import { loadConfig } from './config'
 import { createDeliverer } from './delivery'
+import { createGatewayLogger } from './logger'
 import { checkStartup } from './startup'
+
+const logger = createGatewayLogger()
 
 async function main(): Promise<void> {
   const config = loadConfig()
@@ -18,7 +22,7 @@ async function main(): Promise<void> {
     recipientId: config.recipientId,
   })
 
-  const client = createDiscordClient()
+  const client = createDiscordClient(logger)
 
   await client.login(config.token)
 
@@ -29,7 +33,10 @@ async function main(): Promise<void> {
   const category = createDiscordCategoryView(client, config.categoryId)
 
   for (const warning of category.warnings()) {
-    console.warn(warning)
+    logger.warn('Category needs attention.', {
+      'category.id': config.categoryId,
+      'category.warning': warning,
+    })
   }
 
   const api = buildApi({
@@ -37,22 +44,32 @@ async function main(): Promise<void> {
       category,
       directory: { fetchRecipient: async id => await client.users.fetch(id) },
       recipientId: config.recipientId,
+      logger,
     }),
     gateway: toGatewayStatus(client),
     category,
     apiToken: config.apiToken,
+    logger,
   })
 
   api.listen({ hostname: config.apiHost, port: config.apiPort })
-  console.log(`Gateway API listening on http://${config.apiHost}:${config.apiPort}/v1`)
-  console.log(`API docs at http://${config.apiHost}:${config.apiPort}/docs`)
+  logger.info('API listening.', {
+    'server.address': config.apiHost,
+    'server.port': config.apiPort,
+  })
+  logger.info('Gateway started.', {
+    'service.version': pkg.version,
+    'category.id': config.categoryId,
+    'category.topic_channels': category.topicChannels(),
+  })
 
   for (const signal of ['SIGINT', 'SIGTERM'] as const) {
     process.on(signal, () => {
-      console.log(`Received ${signal}; shutting down.`)
+      logger.info('Shutting down.', { 'process.signal': signal })
 
-      void api.stop(true).then(() => {
+      void api.stop(true).then(async () => {
         client.destroy()
+        await logger.shutdown()
         process.exit(0)
       })
     })
@@ -62,6 +79,8 @@ async function main(): Promise<void> {
 try {
   await main()
 } catch (error) {
-  console.error('Failed to start Shion.', error)
+  logger.error('Gateway failed to start.', { error })
+  // Sends the error before the process exits; without POSTHOG_API_KEY it returns at once.
+  await logger.shutdown()
   process.exitCode = 1
 }

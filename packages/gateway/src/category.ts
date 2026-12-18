@@ -55,6 +55,8 @@ export interface CategoryView extends CategoryHealthProvider {
   readonly id: string
   textChannel(name: string): CategoryChannel | undefined
   missingPermissions(channel: CategoryChannel): PermissionName[]
+  /** The names of the Topic channels in the Category, in sidebar order. */
+  topicChannels(): string[]
   warnings(): string[]
 }
 
@@ -147,15 +149,23 @@ export function createCategoryView(read: () => CategorySnapshot): CategoryView {
     return missing.length === 0 ? { state: 'ok' } : { state: 'unusable', missing }
   }
 
-  function unusableTopicChannels(): UnusableTopicChannel[] {
+  // The Topic channels that win their name, in sidebar order.
+  function topicChannelsInOrder(): CategoryChannel[] {
     return [...channelByName().values()]
       .filter(channel => isTopicName(channel.name))
       .sort(compareChannels)
-      .flatMap(channel => {
-        const missing = missingPermissions(channel)
+  }
 
-        return missing.length === 0 ? [] : [{ name: channel.name, missing }]
-      })
+  function unusableTopicChannels(): UnusableTopicChannel[] {
+    return topicChannelsInOrder().flatMap(channel => {
+      const missing = missingPermissions(channel)
+
+      return missing.length === 0 ? [] : [{ name: channel.name, missing }]
+    })
+  }
+
+  function topicChannels(): string[] {
+    return topicChannelsInOrder().map(channel => channel.name)
   }
 
   function warnings(): string[] {
@@ -238,6 +248,7 @@ export function createCategoryView(read: () => CategorySnapshot): CategoryView {
     id: read().categoryId,
     textChannel: name => channelByName().get(name),
     missingPermissions,
+    topicChannels,
     health: () => {
       const snapshot = read()
 

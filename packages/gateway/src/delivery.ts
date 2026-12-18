@@ -1,3 +1,4 @@
+import { logger as defaultLogger, type Logger } from '@4lch4/logger'
 import { DiscordAPIError, type MessageCreateOptions } from 'discord.js'
 import type { CategoryView } from './category'
 import { type Notification, toPost } from './notification'
@@ -67,14 +68,15 @@ export interface DelivererOptions {
   category: CategoryView
   directory: RecipientDirectory
   recipientId: string
-  log?: (line: string) => void
+  /** Where each reroute is logged. Defaults to a logger built from the environment. */
+  logger?: Logger
 }
 
 export function createDeliverer({
   category,
   directory,
   recipientId,
-  log = line => console.warn(line),
+  logger = defaultLogger,
 }: DelivererOptions): Deliver {
   return async notification => {
     const { chain, unrouted } = route(notification, category)
@@ -82,9 +84,14 @@ export function createDeliverer({
     const from = intended === undefined ? 'dm' : placeLabel(intended)
     const reasons: string[] = []
 
-    function record(reason: string): void {
+    // Logs each place as it's skipped or fails. `error` is what the send threw, when it threw.
+    function record(reason: string, error?: unknown): void {
       reasons.push(reason)
-      log(reason)
+      logger.warn('Delivery rerouted.', {
+        'delivery.intended': from,
+        'delivery.reason': reason,
+        error,
+      })
     }
 
     function delivered(deliveredTo: string): Delivered {
@@ -107,7 +114,7 @@ export function createDeliverer({
             }),
           )
         } catch (error) {
-          record(`DM: ${describeError(error)}`)
+          record(`DM: ${describeError(error)}`, error)
 
           throw new DeliveryFailed(reasons)
         }
@@ -139,7 +146,7 @@ export function createDeliverer({
           }),
         )
       } catch (error) {
-        record(`${label}: ${describeError(error)}`)
+        record(`${label}: ${describeError(error)}`, error)
 
         if (!isFallbackError(error)) {
           throw new DeliveryFailed(reasons)

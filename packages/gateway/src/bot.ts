@@ -1,3 +1,4 @@
+import type { Logger } from '@4lch4/logger'
 import { Client, Events, GatewayIntentBits } from 'discord.js'
 import { pingCommand } from './commands/ping'
 
@@ -7,17 +8,40 @@ export interface GatewayStatus {
   uptimeMs(): number
 }
 
-export function createDiscordClient(): Client {
+export function createDiscordClient(logger: Logger): Client {
   const client = new Client({
     intents: [GatewayIntentBits.Guilds, GatewayIntentBits.DirectMessages],
   })
 
   client.once(Events.ClientReady, readyClient => {
-    console.log(`Logged in as ${readyClient.user.tag}.`)
+    logger.info('Discord connection ready.', { 'discord.user': readyClient.user.tag })
+  })
+
+  // discord.js reconnects by itself, so a lost connection is a warning until it stays lost.
+  client.on(Events.ShardDisconnect, (closeEvent, shardId) => {
+    logger.warn('Discord connection lost.', {
+      'discord.shard.id': shardId,
+      'discord.shard.status': 'disconnected',
+      'discord.close_code': closeEvent.code,
+    })
+  })
+
+  client.on(Events.ShardReconnecting, shardId => {
+    logger.warn('Discord connection lost.', {
+      'discord.shard.id': shardId,
+      'discord.shard.status': 'reconnecting',
+    })
+  })
+
+  client.on(Events.ShardResume, (shardId, replayedEvents) => {
+    logger.info('Discord connection resumed.', {
+      'discord.shard.id': shardId,
+      'discord.replayed_events': replayedEvents,
+    })
   })
 
   client.on(Events.Error, error => {
-    console.error('Discord client error.', error)
+    logger.error('Discord client error.', { error })
   })
 
   client.on(Events.InteractionCreate, async interaction => {

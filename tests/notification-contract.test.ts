@@ -4,7 +4,9 @@
 // failure. This checks the copies agree, and that the text the OpenCode Watcher really builds fits
 // the Gateway's 2000-character limit. The packages don't depend on each other; this test imports
 // both by path.
+
 import { describe, expect, test } from 'bun:test'
+import { createTestLogger } from '@4lch4/logger'
 import { Value } from '@sinclair/typebox/value'
 import { notificationBodySchema } from '../packages/gateway/src/api/schema'
 import { reservedTopics } from '../packages/gateway/src/notification'
@@ -46,7 +48,7 @@ describe('the watcher-kit Notification and the Gateway’s request schema', () =
       send: async notification => {
         sent.push(notification)
       },
-      log: () => {},
+      logger: createTestLogger(),
     })
 
     await reporter.failed(new Error('https://models.dev/api.json returned 503'))

@@ -9,6 +9,7 @@
     "start": "bun run src/index.ts"
   },
   "dependencies": {
+    "@4lch4/logger": "^3.0.0",
     "@elysia/openapi": "^1.4.17",
     "@sinclair/typebox": "^0.34.52",
     "discord.js": "^14.28.1",

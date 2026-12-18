@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
+import type { Logger } from '@4lch4/logger'
 
 const bearerPrefix = 'Bearer '
 
@@ -41,4 +42,32 @@ export function unauthorizedResponse(): Response {
       status: 401,
     },
   )
+}
+
+// The parts of Elysia's context the guard reads. `server` is null when a request is handed to the
+// app directly, as the tests do, so the client's address is then left out of the record.
+export interface GuardContext {
+  request: Request
+  route: string
+  server: { requestIP(request: Request): { address: string } | null } | null
+}
+
+// Returns undefined for an authorized request and the 401 for any other, which it logs with the
+// route and the client's address. Every Caller shares one token (#21), so a record can't say which
+// Caller it was.
+export function createBearerGuard(apiToken: string, logger: Logger) {
+  const expected = digestToken(apiToken)
+
+  return ({ request, route, server }: GuardContext): Response | undefined => {
+    if (isAuthorized(request, expected)) {
+      return undefined
+    }
+
+    logger.warn('Request unauthorized.', {
+      'http.route': route,
+      'client.address': server?.requestIP(request)?.address,
+    })
+
+    return unauthorizedResponse()
+  }
 }

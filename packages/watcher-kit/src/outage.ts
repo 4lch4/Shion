@@ -1,3 +1,4 @@
+import { logger as defaultLogger, type Logger } from '@4lch4/logger'
 import { describeError } from './errors'
 import type { SendNotification } from './shion'
 
@@ -23,7 +24,8 @@ export interface OutageReporterOptions {
   readonly subject: string
   /** How many polls in a row must fail before the warning goes out. Defaults to 2. */
   readonly failuresBeforeWarning?: number
-  readonly log?: (line: string) => void
+  /** Where failed checks and unsent Notifications are logged. Defaults to one from the environment. */
+  readonly logger?: Logger
 }
 
 /**
@@ -40,7 +42,7 @@ export function createOutageReporter(options: OutageReporterOptions): OutageRepo
     topic,
     subject,
     failuresBeforeWarning = defaultFailuresBeforeWarning,
-    log = console.log,
+    logger = defaultLogger,
   } = options
 
   if (!Number.isInteger(failuresBeforeWarning) || failuresBeforeWarning < 1) {
@@ -56,11 +58,17 @@ export function createOutageReporter(options: OutageReporterOptions): OutageRepo
   // Polls in a row that have failed since the last good one.
   let failures = 0
 
+  // What every record says about the check, so a Watcher's records can be told apart.
+  const attributes = { 'notification.source': source, 'watcher.subject': subject }
+
   return {
     async failed(error) {
-      log(`Could not check ${subject}: ${describeError(error)}`)
-
       failures += 1
+      logger.warn('Check failed.', {
+        ...attributes,
+        'watcher.consecutive_failures': failures,
+        error,
+      })
 
       if (reported || failures < failuresBeforeWarning) {
         return
@@ -75,8 +83,9 @@ export function createOutageReporter(options: OutageReporterOptions): OutageRepo
         })
         reported = true
       } catch (sendError) {
-        // `reported` stays false, so the next poll tries the warning again.
-        log(`Could not tell Shion that checking ${subject} failed: ${describeError(sendError)}`)
+        // `reported` stays false, so the next poll tries the warning again. Until then the Recipient
+        // doesn't know, which is why this is an error and the failed check only a warning.
+        logger.error('Outage Notification not sent.', { ...attributes, error: sendError })
       }
     },
 
@@ -91,7 +100,7 @@ export function createOutageReporter(options: OutageReporterOptions): OutageRepo
         await send({ source, level: 'info', ...routing, text: `Checking ${subject} again.` })
         reported = false
       } catch (sendError) {
-        log(`Could not tell Shion that checking ${subject} recovered: ${describeError(sendError)}`)
+        logger.error('Recovery Notification not sent.', { ...attributes, error: sendError })
       }
     },
   }

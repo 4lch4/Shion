@@ -1,3 +1,4 @@
+import type { Logger } from '@4lch4/logger'
 import { Elysia } from 'elysia'
 import { type Deliver, DeliveryFailed } from '../delivery'
 import { isReservedTopic, type ReservedTopic } from '../notification'
@@ -21,14 +22,23 @@ function deliveryRoute(
   path: string,
   deliver: Deliver,
   counters: Counters,
+  logger: Logger,
   detail: { deprecated?: boolean; description?: string } = {},
 ) {
   const deprecated = detail.deprecated === true
+  const httpRoute = `/v1${path}`
 
   return new Elysia().post(
     path,
     async ({ body, status }) => {
       if (body.topic !== undefined && isReservedTopic(body.topic)) {
+        logger.warn('Request rejected.', {
+          'http.route': httpRoute,
+          'http.response.status_code': 422,
+          'error.type': 'reserved_topic',
+          'request.invalid_fields': ['/topic'],
+        })
+
         return status(422, {
           error: { code: 'reserved_topic', message: reservedTopicMessages[body.topic] },
         })
@@ -37,10 +47,21 @@ function deliveryRoute(
       const id = crypto.randomUUID()
       counters.accepted += 1
 
+      // Everything a record about this Notification says. Never its text: a Log is for agents,
+      // and the text is for the Recipient alone.
+      const notificationLogger = logger.child({
+        'http.route': httpRoute,
+        'notification.id': id,
+        'notification.source': body.source,
+        'notification.level': body.level,
+        'notification.topic': body.topic,
+      })
+
       if (deprecated) {
-        console.warn(
-          `Deprecated POST /v1${path} used by Source "${body.source}"; use POST /v1/notifications.`,
-        )
+        logger.warn('Deprecated route used.', {
+          'http.route': httpRoute,
+          'notification.source': body.source,
+        })
       }
 
       try {
@@ -51,6 +72,12 @@ function deliveryRoute(
         if (delivered.rerouted !== undefined) {
           counters.rerouted += 1
         }
+
+        notificationLogger.info('Notification delivered.', {
+          'delivery.delivered_to': delivered.deliveredTo,
+          'delivery.rerouted_from': delivered.rerouted?.from,
+          'delivery.rerouted_reasons': delivered.rerouted?.reasons,
+        })
 
         return {
           id,
@@ -63,7 +90,7 @@ function deliveryRoute(
         }
       } catch (error) {
         counters.failed += 1
-        console.error('Delivery failed.', error)
+        notificationLogger.error('Delivery failed.', { error })
 
         return status(502, {
           error: { code: 'delivery_failed', message: describeFailure(error) },
@@ -77,9 +104,9 @@ function deliveryRoute(
 // `/messages` is the route's name from before Message was renamed Notification
 // (ADR 6). It stays as a deprecated alias, and logs each use so the remaining
 // Callers can be found before it is removed (ADR 7).
-export function notificationsRoute(deliver: Deliver, counters: Counters) {
-  return new Elysia().use(deliveryRoute('/notifications', deliver, counters)).use(
-    deliveryRoute('/messages', deliver, counters, {
+export function notificationsRoute(deliver: Deliver, counters: Counters, logger: Logger) {
+  return new Elysia().use(deliveryRoute('/notifications', deliver, counters, logger)).use(
+    deliveryRoute('/messages', deliver, counters, logger, {
       deprecated: true,
       description: 'Deprecated alias of POST /v1/notifications.',
     }),
