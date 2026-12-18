@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.6.0
+
+### Minor Changes
+
+- [#96](https://github.com/4lch4/Shion/pull/96) [`1cd9a8f`](https://github.com/4lch4/Shion/commit/1cd9a8fb643f5ffd9ce4f3e7b6f9d41f9c8ccf59) Thanks [@4lch4-Agents](https://github.com/4lch4-Agents)! - Logs and errors go to PostHog when `POSTHOG_API_KEY` is set, and every Delivery is logged with its Source, Topic, Level, where it was delivered and the route it came in on, never its text. Rejected requests are logged too: a 401 with the route and the client's address, and a 422 with the route and the fields that failed. Without the key, Logs go to stdout only, as JSON lines. See `docs/logging.md`.
+
 ## 0.5.2
 
 ### Patch Changes
